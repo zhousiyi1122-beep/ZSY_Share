@@ -266,6 +266,7 @@ input,select,textarea{font-family:inherit}
 
     <!-- ═══ TRADE HISTORY ═══ -->
     <div class="page" id="page-trades">
+      <select class="fs mono" id="trade-filter-code" onchange="renderTradesList()" style="width:100%;margin-bottom:10px"><option value="">All stocks</option></select>
       <div id="trades-list"></div>
     </div>
 
@@ -697,7 +698,7 @@ function renderTape(){
   const items=held.map(code=>{
     const h=holdings[code];
     const codeObj=DB.codes.find(c=>c.code===code);
-    const price=codeObj?codeObj.currentPrice:0;
+    const price=effectivePrice(codeObj);
     const mv=h.qty*price;
     const pl=mv-h.costBasis;
     const plPct=h.costBasis>0?(pl/h.costBasis*100):0;
@@ -725,7 +726,7 @@ function renderDash(){
     totalRealized+=h.realizedPL;
     if(h.qty>0){
       const codeObj=DB.codes.find(x=>x.code===c);
-      const price=codeObj?codeObj.currentPrice:0;
+      const price=effectivePrice(codeObj);
       const mv=h.qty*price;
       totalMV+=mv;
       totalCost+=h.costBasis;
@@ -756,7 +757,7 @@ function renderDash(){
     holdCard.innerHTML=codes.map(c=>{
       const h=holdings[c];
       const codeObj=DB.codes.find(x=>x.code===c);
-      const price=codeObj?codeObj.currentPrice:0;
+      const price=effectivePrice(codeObj);
       const mv=h.qty*price;
       const pl=mv-h.costBasis;
       const plPct=h.costBasis>0?(pl/h.costBasis*100):0;
@@ -770,7 +771,7 @@ function renderDash(){
         +'</div>'
         +'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--paper);border-radius:9px;padding:9px 10px">'
         +'<span style="font-size:10.5px;color:var(--ink2);font-weight:600">Current Price</span>'
-        +'<input type="number" class="set-price-in price-vs-cost" id="hp-'+c+'" data-avgcost="'+avgCost+'" step="0.0000001" value="'+price+'" oninput="onInlinePriceChange(this)" style="width:150px;font-size:15px;font-weight:800;padding:9px 10px;color:'+(price>=avgCost?'var(--gain)':'var(--loss)')+'">'
+        +'<input type="number" class="set-price-in price-vs-cost" id="hp-'+c+'" data-avgcost="'+avgCost+'" step="0.0000001" value="'+price+'" oninput="onInlinePriceChange(this)" onchange="saveInlinePrices()" style="width:150px;font-size:15px;font-weight:800;padding:9px 10px;color:'+(price>=avgCost?'var(--gain)':'var(--loss)')+'">'
         +'</div>'
         +'</div>';
     }).join('');
@@ -834,7 +835,7 @@ function openPriceUpdate(){
       return '<div class="set-row"><span class="set-code">'+c+'</span>'
         +'<div style="display:flex;align-items:center;gap:8px">'
         +'<span class="mono" style="font-size:11px;color:var(--ink3)">was '+fP(codeObj.currentPrice)+'</span>'
-        +'<input type="number" class="set-price-in" id="pu-'+c+'" step="0.0000001" value="'+codeObj.currentPrice+'" oninput="updatePriceDrawerSummary()">'
+        +'<input type="number" class="set-price-in" id="pu-'+c+'" step="0.0000001" value="'+(effectivePrice(codeObj.code?codeObj:null)||codeObj.currentPrice)+'" oninput="updatePriceDrawerSummary()">'
         +'</div></div>';
     }).join('');
   }
@@ -848,7 +849,7 @@ function updatePriceDrawerSummary(){
   let totalMV=0,totalCost=0,totalSellComm=0;
   held.forEach(c=>{
     const inp=document.getElementById('pu-'+c);
-    const price=inp?parseFloat(inp.value)||0:(DB.codes.find(x=>x.code===c)||{currentPrice:0}).currentPrice;
+    const price=inp?parseFloat(inp.value)||0:effectivePrice(DB.codes.find(x=>x.code===c));
     const mv=holdings[c].qty*price;
     totalMV+=mv;
     totalCost+=holdings[c].costBasis;
@@ -1048,9 +1049,19 @@ function updateTradeTotal(){
   document.getElementById('t-total').textContent=fM(total);
 }
 
+function lastBuyPrice(code){
+  const buys=DB.trades.filter(t=>t.code===code&&t.price>0&&((DB.types.find(ty=>ty.name===t.type)||{}).direction==='buy'))
+    .sort((a,b)=>((b.date||'').localeCompare(a.date||''))||((b.id||'').localeCompare(a.id||'')));
+  return buys.length?buys[0].price:0;
+}
+function effectivePrice(codeObj){
+  if(!codeObj)return 0;
+  return codeObj.currentPrice>0?codeObj.currentPrice:lastBuyPrice(codeObj.code);
+}
 function updateCurrentPriceFromBuy(code,price){
   const codeObj=DB.codes.find(x=>x.code===code);
-  if(codeObj)codeObj.currentPrice=price;
+  // only default to the buy price when no current price has been set
+  if(codeObj&&!(codeObj.currentPrice>0))codeObj.currentPrice=price;
 }
 
 function saveTrade(){
@@ -1131,14 +1142,22 @@ function tradeRowHtml(t){
 }
 
 function renderTradesList(){
-  const sorted=[...DB.trades].sort((a,b)=>{
+  const fSel=document.getElementById('trade-filter-code');
+  let fCode='';
+  if(fSel){
+    fCode=fSel.value;
+    const codes=[...new Set(DB.trades.map(t=>t.code).filter(Boolean))].sort();
+    if(fCode&&!codes.includes(fCode))fCode='';
+    fSel.innerHTML='<option value="">All stocks</option>'+codes.map(c=>'<option value="'+c+'"'+(c===fCode?' selected':'')+'>'+c+'</option>').join('');
+  }
+  const sorted=DB.trades.filter(t=>!fCode||t.code===fCode).sort((a,b)=>{
     const dc=(b.date||'').localeCompare(a.date||'');
     if(dc!==0)return dc;
     return (b.id||'').localeCompare(a.id||'');
   });
   const el=document.getElementById('trades-list');
   if(sorted.length===0){
-    el.innerHTML='<div class="empty-state">No trades recorded yet. Tap Add Trade to log your first transaction.</div>';
+    el.innerHTML='<div class="empty-state">'+(fCode?'No trades for '+fCode+'.':'No trades recorded yet. Tap Add Trade to log your first transaction.')+'</div>';
   }else{
     el.innerHTML=sorted.map(t=>tradeRowHtml(t)).join('');
   }
